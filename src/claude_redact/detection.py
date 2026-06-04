@@ -229,6 +229,15 @@ PATTERNS: list[tuple[str, str, Validator | None]] = [
     ("API_KEY",
      r"\bhttps://hooks\.slack\.com/services/T[A-Z0-9]+/B[A-Z0-9]+/[A-Za-z0-9]+\b",
      None),
+
+    # Sentry DSN: https://<32-hex pubkey>[:<secret>]@<host>.sentry.io/<project_id>.
+    # The userinfo + host looks like an email to EMAIL_ADDRESS, but that would
+    # leak both the org id (in the subdomain) and the trailing project id.
+    # This pattern claims the whole URL so dedupe wins over EMAIL_ADDRESS and
+    # the generator can replace all three credentials in one pass.
+    ("SENTRY_DSN",
+     r"\bhttps://[a-fA-F0-9]{32}(?::[a-zA-Z0-9_\-]+)?@[a-z0-9.\-]+\.sentry\.io/\d+\b",
+     None),
 ]
 
 _COMPILED: list[tuple[str, re.Pattern[str], Validator | None]] = [

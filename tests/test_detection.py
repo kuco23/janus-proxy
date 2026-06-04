@@ -110,6 +110,11 @@ def test_credit_card_no_trailing_space_eaten():
     # BIP39 12-word mnemonic — every word must be in the canonical English list.
     # (`legal winner thank …` is a published BIP39 test vector.)
     ("legal winner thank year wave sausage worth useful legal winner thank yellow", "BIP39_MNEMONIC"),
+    # Sentry DSN: https://<32-hex pubkey>[:<secret>]@<host>.sentry.io/<project_id>.
+    # The userinfo + host portion would otherwise be caught only by EMAIL_ADDRESS
+    # and the project_id leaks through entirely (numeric path component).
+    ("https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@o1234567890.ingest.sentry.io/1234567890", "SENTRY_DSN"),
+    ("https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb@o1234567890.ingest.sentry.io/1234567890", "SENTRY_DSN"),
     ("1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa", "BTC_ADDRESS"),
     ("bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq", "BTC_ADDRESS"),
 ])

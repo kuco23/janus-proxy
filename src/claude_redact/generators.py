@@ -373,6 +373,32 @@ def gen_api_key(original: str) -> str:
 
 # --- Phone -------------------------------------------------------------
 
+_SENTRY_DSN_RE = re.compile(
+    r"^(https://)([a-fA-F0-9]{32})(?::([a-zA-Z0-9_\-]+))?@([a-z0-9.\-]+\.sentry\.io)/(\d+)$"
+)
+
+
+def gen_sentry_dsn(original: str) -> str:
+    """Random 32-hex public key, optional same-length secret, random
+    `*.sentry.io` host (same dot-label count, same per-label length), and
+    a same-digit-count project id. `https://` and `.sentry.io` are kept
+    so the fake re-matches the recognizer (idempotent under double mask)."""
+    m = _SENTRY_DSN_RE.match(original)
+    if not m:
+        # Shape couldn't be parsed — fall back to same-length random alnum.
+        return _rand(_ALNUM, len(original))
+    pubkey = _rand(_HEX, 32)
+    secret = ":" + _rand(_ALNUM, len(m.group(3))) if m.group(3) else ""
+    host = m.group(4)
+    prefix = host[: -len(".sentry.io")]
+    labels = prefix.split(".") if prefix else []
+    fake_host = ".".join(
+        _rand(_ALNUM_LOWER, max(1, len(L))) for L in labels
+    ) + (".sentry.io" if labels else "sentry.io")
+    project_id = _rand("123456789" + "0", len(m.group(5)))
+    return f"https://{pubkey}{secret}@{fake_host}/{project_id}"
+
+
 def gen_phone(original: str) -> str:
     """North American number in `+1NPANXXXXXX` form. `phonenumbers` parses
     this region-free. Original separators are not preserved — international
@@ -408,6 +434,7 @@ _GENERATORS = {
     "XMR_ADDRESS": gen_xmr_address,
     "ADA_ADDRESS": gen_ada_address,
     "API_KEY": gen_api_key,
+    "SENTRY_DSN": gen_sentry_dsn,
     "PHONE_NUMBER": gen_phone,
     "BASE64_SECRET": gen_base64,
     "HEX_SECRET": gen_hex,

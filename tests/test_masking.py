@@ -142,6 +142,41 @@ def test_mask_catches_0x_prefixed_private_key_in_context():
     assert unmask(masked) == text
 
 
+def test_sentry_dsn_fake_preserves_shape_and_redacts_project_id():
+    """A Sentry DSN packs three credentials into one URL: the 32-hex public
+    key, an optional secret, and the trailing project ID. All three must be
+    randomized, but `.sentry.io` and the `https://` scheme stay so the fake
+    still round-trips through the recognizer."""
+    orig = "https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@o1234567890.ingest.sentry.io/1234567890"
+    fake = fake_for("SENTRY_DSN", orig)
+    assert fake.startswith("https://")
+    assert fake.endswith(".sentry.io/" + "1" * 0 + fake.rsplit("/", 1)[1])  # path is some digits
+    # Public key (32 hex) replaced.
+    head = fake[len("https://"):].split("@", 1)[0]
+    assert re.fullmatch(r"[a-f0-9]{32}", head)
+    assert head != "a" * 32
+    # Project ID replaced (digits, same length as original).
+    project = fake.rsplit("/", 1)[1]
+    assert project.isdigit() and len(project) == 10
+    assert project != "1234567890"
+    # No part of the original key survives.
+    assert "a" * 32 not in fake
+    assert "1234567890" not in fake
+
+
+def test_sentry_dsn_with_secret_preserves_both_credentials():
+    """When the DSN includes a `:secret` after the public key, the secret
+    must also be randomized."""
+    orig = "https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb@o1234567890.ingest.sentry.io/1234567890"
+    fake = fake_for("SENTRY_DSN", orig)
+    userinfo = fake[len("https://"):].split("@", 1)[0]
+    assert ":" in userinfo
+    pub, _, sec = userinfo.partition(":")
+    assert pub != "a" * 32
+    assert sec != "b" * 32
+    assert len(sec) == 32
+
+
 def test_xrp_seed_fake_preserves_prefix_and_alphabet():
     """secp256k1 seeds start with `s`, Ed25519 with `sEd`. The fake must
     keep the prefix (so the recognizer still matches on a second pass)

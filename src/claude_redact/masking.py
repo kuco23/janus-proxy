@@ -280,6 +280,13 @@ def _scan(text: str, *, hold_partials: bool) -> tuple[str, str]:
                                     _short(matched_orig))
             i += matched_len
             continue
+        # Truncation: a fake echoed as `<prefix>...` / `<prefix>…`.
+        trunc = _truncation_match(text_lower, text, i, fakes_lower)
+        if trunc is not None:
+            emit, consumed = trunc
+            out.append(emit)
+            i += consumed
+            continue
         # Partial-match probe: if text[i:] is a strict prefix of any fake
         # longer than (n - i), we don't know yet whether that fake is
         # actually arriving. Hold from here.

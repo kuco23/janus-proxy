@@ -547,3 +547,48 @@ def test_truncation_match_email_with_dot_boundary():
     emit, consumed = res
     assert emit == orig[:p] + "..."
     assert consumed == p + 3
+
+
+def test_unmask_rewrites_truncated_fake():
+    masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
+    fake = fake_for("API_KEY", "sk-orig-secret-EEEEEEEEEEEEEEEEEEEE")
+    out = unmask(f"your key {fake[:8]}... is set")
+    assert out == "your key sk-orig-... is set"
+
+
+def test_unmask_truncated_unicode_ellipsis():
+    masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
+    fake = fake_for("API_KEY", "sk-orig-secret-FFFFFFFFFFFFFFFFFFFF")
+    out = unmask(f"key {fake[:6]}… done")
+    assert out == "key sk-ori… done"
+
+
+def test_unmask_full_fake_then_ellipsis_restores_fully():
+    """A *complete* fake followed by '...' restores the whole original; the
+    ellipsis is unrelated prose and stays."""
+    masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
+    fake = fake_for("API_KEY", "sk-orig-secret-GGGGGGGGGGGGGGGGGGGG")
+    out = unmask(f"{fake}... and more")
+    assert out == "sk-orig-secret-GGGGGGGGGGGGGGGGGGGG... and more"
+
+
+def test_unmask_truncation_below_min_left_untouched():
+    masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
+    fake = fake_for("API_KEY", "sk-orig-secret-HHHHHHHHHHHHHHHHHHHH")
+    text = f"x {fake[:2]}... y"
+    assert unmask(text) == text  # 2-char prefix < min 3
+
+
+def test_unmask_truncation_disabled_when_min_zero(monkeypatch):
+    masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
+    monkeypatch.setattr(masking, "_TRUNCATION_MIN_PREFIX", 0)
+    fake = fake_for("API_KEY", "sk-orig-secret-IIIIIIIIIIIIIIIIIIII")
+    text = f"key {fake[:8]}... end"
+    assert unmask(text) == text  # feature off -> verbatim
+
+
+def test_unmask_truncated_prefix_case_insensitive():
+    masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
+    fake = fake_for("EMAIL_ADDRESS", "person@orig.com")
+    out = unmask(f"{fake[:6].upper()}...")
+    assert out == "person@orig.com"[:6] + "..."

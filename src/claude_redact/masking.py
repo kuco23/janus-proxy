@@ -19,6 +19,7 @@ generated fakes are random enough that no two ever differ only by case.
 from __future__ import annotations
 
 import logging
+import os
 from collections import Counter
 
 from claude_redact import detection, generators
@@ -42,6 +43,12 @@ _max_fake_len: int = 0
 # With ~26^N entropy in random parts this should essentially never trip; the
 # cap is just a defensive bound against pathological generators.
 _MAX_REGEN_ATTEMPTS = 16
+
+# Minimum number of leading fake characters that must appear before a trailing
+# ellipsis for the run to be treated as a *truncated* fake (Claude echoing a
+# value as `1234...`). Below this we leave the text alone — a 1-2 char prefix
+# is too likely to be a coincidence. 0 disables truncation rewriting entirely.
+_TRUNCATION_MIN_PREFIX = int(os.environ.get("CLAUDE_REDACT_TRUNCATION_MIN_PREFIX", "3"))
 
 
 def fake_for(entity_type: str, value: str) -> str:

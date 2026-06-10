@@ -117,9 +117,21 @@ def test_credit_card_no_trailing_space_eaten():
     ("https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb@o1234567890.ingest.sentry.io/1234567890", "SENTRY_DSN"),
     ("1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa", "BTC_ADDRESS"),
     ("bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq", "BTC_ADDRESS"),
+    # Covalent / GoldRush API key: cqt_ (current) or ckey_ (legacy) + base58
+    # body (~26-28 chars). A real key's entropy (~4.3) sits just under the
+    # base64 scanner's 4.5 limit, so without this recognizer it slips through
+    # unmasked. Synthetic bodies here (real keys stay out of fixtures).
+    ("cqt_" + "A" * 28, "API_KEY"),
+    ("ckey_" + "A" * 26, "API_KEY"),
 ])
 def test_provider_patterns(token, entity):
     assert entity in _types(f"value is {token} here")
+
+
+def test_goldrush_key_does_not_match_ordinary_prefixed_word():
+    """The cqt_/ckey_ prefixes must not fire on a short, low-entropy tail —
+    the {24,} body floor keeps a stray `cqt_foo` out of the match set."""
+    assert "API_KEY" not in _types("the cqt_foo flag and ckey_bar setting")
 
 
 def test_pem_private_key_block():

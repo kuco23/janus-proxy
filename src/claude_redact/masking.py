@@ -320,7 +320,6 @@ def _truncation_match(
     """
     if _TRUNCATION_MIN_PREFIX <= 0 or not fakes_lower:
         return None
-    n = len(text)
     rem = text_lower[i:]
     # Longest run at i that is a prefix of some fake.
     lmax = 0

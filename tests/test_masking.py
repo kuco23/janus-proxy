@@ -475,7 +475,7 @@ from claude_redact.masking import _truncation_match  # noqa: E402
 
 
 def _setup_fakes():
-    """Mint a couple of fakes and return the sorted-lower list _scan would build."""
+    """Return the length-descending fakes list that _scan would build from _reverse_lower."""
     fakes_lower = sorted(masking._reverse_lower.keys(), key=len, reverse=True)
     return fakes_lower
 
@@ -533,17 +533,17 @@ def test_truncation_match_ambiguous_returns_verbatim():
 
 
 def test_truncation_match_email_with_dot_boundary():
-    """An email fake contains a single dot; the run overshoots by one, the
-    downward scan must land on the real truncation point."""
+    """An email fake contains a single dot. When the fake is truncated exactly
+    at that dot, the lmax run absorbs the marker's first dot and overshoots by
+    one; the downward scan must retreat to the real truncation point."""
     masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
-    fake = fake_for("EMAIL_ADDRESS", "person@orig-domain.com")
-    # Use the fake's first 10 chars (which for an email fake may include a
-    # single dot — assert against the ORIGINAL prefix length regardless).
-    p = 10
-    assert len(fake) > p  # guard: fake must be long enough to truncate at p
+    orig = "person@orig-domain.com"
+    fake = fake_for("EMAIL_ADDRESS", orig)
+    p = fake.index(".")              # truncate right at the fake's dot
+    assert p >= masking._TRUNCATION_MIN_PREFIX  # guard: prefix long enough to match
     text = fake[:p] + "..."
     res = _truncation_match(text.lower(), text, 0, _setup_fakes())
     assert res is not None
     emit, consumed = res
-    assert emit == "person@orig-domain.com"[:p] + "..."
+    assert emit == orig[:p] + "..."
     assert consumed == p + 3

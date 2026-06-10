@@ -224,6 +224,7 @@ PATTERNS: list[tuple[str, str, Validator | None]] = [
     ("API_KEY", r"\bEAAA[A-Za-z0-9_\-]{60}\b", None),                                      # Square access token
     ("API_KEY", r"\bsq0csp-[A-Za-z0-9_\-]{43}\b", None),                                   # Square OAuth secret
     ("API_KEY", r"\bsntr(?:ys|yu)_[A-Za-z0-9_\-]{40,}\b", None),                           # Sentry user/service token
+    ("API_KEY", r"\b(?:cqt_|ckey_)[A-Za-z0-9]{24,}\b", None),                              # Covalent / GoldRush
 
     # Slack incoming-webhook URL — the path tokens are the credential.
     ("API_KEY",

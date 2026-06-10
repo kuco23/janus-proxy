@@ -300,7 +300,8 @@ def _scan(text: str, *, hold_partials: bool) -> tuple[str, str]:
             stripped = remaining.rstrip(".")
             trailing_dots = len(remaining) - len(stripped)
             if (
-                1 <= trailing_dots <= 2
+                _TRUNCATION_MIN_PREFIX > 0
+                and 1 <= trailing_dots <= 2
                 and len(stripped) >= _TRUNCATION_MIN_PREFIX
                 and any(f.startswith(stripped) for f in fakes_lower)
             ):

@@ -630,3 +630,17 @@ def test_streaming_orphan_two_dots_flushed_verbatim():
     flushed, held = scan_with_hold(f"key {pre}..")  # two dots, stream ends
     out = flushed + flush_hold(held)
     assert out == f"key {pre}.."
+
+
+def test_streaming_dots_not_held_when_disabled(monkeypatch):
+    """With the feature off (min=0), a forming-marker tail is NOT held — it
+    flushes verbatim immediately rather than buffering for a third dot."""
+    masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
+    fake = fake_for("API_KEY", "sk-orig-secret-NNNNNNNNNNNNNNNNNNNN")
+    monkeypatch.setattr(masking, "_TRUNCATION_MIN_PREFIX", 0)
+    pre = fake[:8]
+    # The full fake-prefix is still held by the existing strict-prefix probe,
+    # but the trailing dot must NOT trigger the (disabled) truncation hold.
+    flushed, held = scan_with_hold(f"key {pre}.")
+    assert held == ""  # nothing held back for a forming marker
+    assert flushed == f"key {pre}."

@@ -296,5 +296,21 @@ def _overlaps_any(m: Match, ranges: list[tuple[int, int]]) -> bool:
     return any(m.start < end and m.end > start for start, end in ranges)
 
 
+def _marker_len(text: str, pos: int) -> int:
+    """Length of a truncation marker starting at `pos`, or 0 if none.
+
+    A marker is the Unicode ellipsis `…` (one code point) or a run of 3 or
+    more ASCII dots. A run of 3+ dots is consumed in full so `....` and `…`
+    are both preserved verbatim on rewrite."""
+    if pos >= len(text):
+        return 0
+    if text[pos] == "…":  # …
+        return 1
+    n = 0
+    while pos + n < len(text) and text[pos + n] == ".":
+        n += 1
+    return n if n >= 3 else 0
+
+
 def _short(s: str, n: int = 40) -> str:
     return s if len(s) <= n else s[:n] + "…"

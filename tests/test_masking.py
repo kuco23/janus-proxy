@@ -450,3 +450,22 @@ def test_flush_hold_emits_verbatim_on_orphan_tail():
     fake = fake_for("EMAIL_ADDRESS", "carol@example.com")
     half = len(fake) // 2
     assert flush_hold(fake[:half]) == fake[:half]
+
+
+# --- Truncation-aware unmask --------------------------------------------
+
+from claude_redact.masking import _marker_len  # noqa: E402
+
+
+@pytest.mark.parametrize("text,pos,expected", [
+    ("abc...", 3, 3),        # exactly three ASCII dots
+    ("abc....", 3, 4),       # longer dot run consumed whole
+    ("abc.....x", 3, 5),     # stops at non-dot
+    ("abc…", 3, 1),          # unicode ellipsis is one code point
+    ("abc..", 3, 0),         # only two dots -> not a marker
+    ("abc.", 3, 0),          # one dot -> not a marker
+    ("abcx", 3, 0),          # no marker
+    ("...", 0, 3),           # marker at start of string
+])
+def test_marker_len(text, pos, expected):
+    assert _marker_len(text, pos) == expected

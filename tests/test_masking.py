@@ -469,3 +469,81 @@ from claude_redact.masking import _marker_len  # noqa: E402
 ])
 def test_marker_len(text, pos, expected):
     assert _marker_len(text, pos) == expected
+
+
+from claude_redact.masking import _truncation_match  # noqa: E402
+
+
+def _setup_fakes():
+    """Mint a couple of fakes and return the sorted-lower list _scan would build."""
+    fakes_lower = sorted(masking._reverse_lower.keys(), key=len, reverse=True)
+    return fakes_lower
+
+
+def test_truncation_match_basic_prefix():
+    masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
+    fake = fake_for("API_KEY", "sk-orig-secret-AAAAAAAAAAAAAAAAAAAA")
+    text = fake[:8] + "..."
+    res = _truncation_match(text.lower(), text, 0, _setup_fakes())
+    assert res is not None
+    emit, consumed = res
+    # emit is original[:8] + the marker, verbatim. Original head is "sk-orig-".
+    assert emit == "sk-orig-" + "..."
+    assert consumed == 8 + 3
+
+
+def test_truncation_match_below_min_prefix_returns_none():
+    masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
+    fake = fake_for("API_KEY", "sk-orig-secret-BBBBBBBBBBBBBBBBBBBB")
+    text = fake[:2] + "..."  # only 2 chars, default min is 3
+    assert _truncation_match(text.lower(), text, 0, _setup_fakes()) is None
+
+
+def test_truncation_match_unicode_marker():
+    masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
+    fake = fake_for("API_KEY", "sk-orig-secret-CCCCCCCCCCCCCCCCCCCC")
+    text = fake[:6] + "…"
+    res = _truncation_match(text.lower(), text, 0, _setup_fakes())
+    assert res is not None
+    emit, consumed = res
+    assert emit == "sk-ori" + "…"
+    assert consumed == 6 + 1
+
+
+def test_truncation_match_no_marker_returns_none():
+    masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
+    fake = fake_for("API_KEY", "sk-orig-secret-DDDDDDDDDDDDDDDDDDDD")
+    text = fake[:8] + " rest"  # prefix but no ellipsis
+    assert _truncation_match(text.lower(), text, 0, _setup_fakes()) is None
+
+
+def test_truncation_match_ambiguous_returns_verbatim():
+    """Two fakes share a >=min prefix mapping to different originals -> verbatim."""
+    masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
+    # Hand-build two fakes sharing a 5-char prefix whose originals DIFFER in
+    # their first 5 chars (so original[:5] is genuinely ambiguous).
+    masking._reverse_lower["zzzzzAAAA".lower()] = "alpha-secret"
+    masking._reverse_lower["zzzzzBBBB".lower()] = "bravo-secret"
+    text = "zzzzz..."
+    res = _truncation_match(text.lower(), text, 0, _setup_fakes())
+    assert res is not None
+    emit, consumed = res
+    assert emit == "zzzzz..."   # verbatim — never guess which original
+    assert consumed == 5 + 3
+
+
+def test_truncation_match_email_with_dot_boundary():
+    """An email fake contains a single dot; the run overshoots by one, the
+    downward scan must land on the real truncation point."""
+    masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
+    fake = fake_for("EMAIL_ADDRESS", "person@orig-domain.com")
+    # Use the fake's first 10 chars (which for an email fake may include a
+    # single dot — assert against the ORIGINAL prefix length regardless).
+    p = 10
+    assert len(fake) > p  # guard: fake must be long enough to truncate at p
+    text = fake[:p] + "..."
+    res = _truncation_match(text.lower(), text, 0, _setup_fakes())
+    assert res is not None
+    emit, consumed = res
+    assert emit == "person@orig-domain.com"[:p] + "..."
+    assert consumed == p + 3

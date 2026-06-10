@@ -296,6 +296,69 @@ def _overlaps_any(m: Match, ranges: list[tuple[int, int]]) -> bool:
     return any(m.start < end and m.end > start for start, end in ranges)
 
 
+def _truncation_match(
+    text_lower: str,
+    text: str,
+    i: int,
+    fakes_lower: list[str],
+) -> tuple[str, int] | None:
+    """Detect a truncated fake (`<fake-prefix><marker>`) starting at `i`.
+
+    Returns `(emit, consumed)` — the text to output and how many characters of
+    `text` it covers — or None if there is no truncated fake here.
+
+    Strategy: find `Lmax`, the longest run at `i` that is a prefix of some
+    known fake. Scan candidate prefix lengths downward from `Lmax` to the
+    configured minimum, taking the largest length immediately followed by a
+    complete marker. (The downward scan matters because fakes can contain
+    single dots — e.g. an email fake — so the prefix run can absorb one dot
+    and overshoot the real truncation point by one.)
+
+    Ambiguity: if the chosen prefix maps to more than one distinct original
+    prefix, the prefix+marker is returned verbatim — we never guess which
+    secret was meant.
+    """
+    if _TRUNCATION_MIN_PREFIX <= 0 or not fakes_lower:
+        return None
+    n = len(text)
+    rem = text_lower[i:]
+    # Longest run at i that is a prefix of some fake.
+    lmax = 0
+    for f in fakes_lower:
+        if f.startswith(rem):
+            lmax = max(lmax, len(rem))  # whole remainder is a prefix
+            continue
+        # common-prefix length between f and rem
+        cap = min(len(f), len(rem))
+        k = 0
+        while k < cap and f[k] == rem[k]:
+            k += 1
+        if k > lmax:
+            lmax = k
+    if lmax < _TRUNCATION_MIN_PREFIX:
+        return None
+    # Largest prefix length (>= min) that is immediately followed by a marker.
+    for length in range(lmax, _TRUNCATION_MIN_PREFIX - 1, -1):
+        mlen = _marker_len(text, i + length)
+        if mlen == 0:
+            continue
+        prefix_lower = text_lower[i : i + length]
+        marker = text[i + length : i + length + mlen]
+        # Collect every fake that has this exact prefix; map to original[:length].
+        origins = {
+            _reverse_lower[f][:length]
+            for f in fakes_lower
+            if f.startswith(prefix_lower)
+        }
+        consumed = length + mlen
+        if len(origins) == 1:
+            return next(iter(origins)) + marker, consumed
+        # Ambiguous -> emit the shown prefix + marker verbatim, but consume it
+        # so _scan advances past the whole run instead of re-probing a suffix.
+        return text[i : i + length] + marker, consumed
+    return None
+
+
 def _marker_len(text: str, pos: int) -> int:
     """Length of a truncation marker starting at `pos`, or 0 if none.
 

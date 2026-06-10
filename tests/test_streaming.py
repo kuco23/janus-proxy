@@ -94,6 +94,39 @@ async def test_transform_flushes_tail_at_stop():
     assert tail_pos < stop_pos
 
 
+async def test_transform_rewrites_truncated_fake_with_dots_split_across_chunks():
+    """End-to-end on the wire: Claude echoes a fake in truncated form and the
+    ellipsis dots straddle separate `text_delta` events. The held fake-prefix
+    plus forming `...` must be reassembled and rewritten to the ORIGINAL prefix
+    (`<orig[:8]>...`), and the fake prefix must never leak on the wire."""
+    fake = fake_for("API_KEY", "sk-orig-secret-MMMMMMMMMMMMMMMMMMMM")
+    pre = fake[:8]
+    # Blank lines after each event so _parse_sse_events frames them correctly.
+    upstream = _FakeUpstream([
+        _sse({"type": "content_block_delta", "index": 0,
+              "delta": {"type": "text_delta", "text": f"key {pre}"}}), "",
+        _sse({"type": "content_block_delta", "index": 0,
+              "delta": {"type": "text_delta", "text": "."}}), "",
+        _sse({"type": "content_block_delta", "index": 0,
+              "delta": {"type": "text_delta", "text": "."}}), "",
+        _sse({"type": "content_block_delta", "index": 0,
+              "delta": {"type": "text_delta", "text": "."}}), "",
+        _sse({"type": "content_block_stop", "index": 0}), "",
+    ])
+    out = await _collect(transform_sse(cast(httpx.Response, upstream)))
+    # Reassemble the delivered text across all deltas (incl. any synthetic flush).
+    events = _parse_sse_events(out)
+    delivered = "".join(
+        data["delta"].get("text", "")
+        for _, data in events
+        if isinstance(data, dict)
+        and data.get("type") == "content_block_delta"
+        and isinstance(data.get("delta"), dict)
+    )
+    assert delivered == "key sk-orig-..."
+    assert pre not in delivered  # the fake prefix never reaches the client
+
+
 async def test_transform_passes_through_unknown_events():
     upstream = _FakeUpstream([
         _sse({"type": "message_start", "message": {"id": "msg_1"}}),

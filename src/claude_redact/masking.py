@@ -19,6 +19,7 @@ generated fakes are random enough that no two ever differ only by case.
 from __future__ import annotations
 
 import logging
+import os
 from collections import Counter
 
 from claude_redact import detection, generators
@@ -42,6 +43,12 @@ _max_fake_len: int = 0
 # With ~26^N entropy in random parts this should essentially never trip; the
 # cap is just a defensive bound against pathological generators.
 _MAX_REGEN_ATTEMPTS = 16
+
+# Minimum number of leading fake characters that must appear before a trailing
+# ellipsis for the run to be treated as a *truncated* fake (Claude echoing a
+# value as `1234...`). Below this we leave the text alone — a 1-2 char prefix
+# is too likely to be a coincidence. 0 disables truncation rewriting entirely.
+_TRUNCATION_MIN_PREFIX = int(os.environ.get("CLAUDE_REDACT_TRUNCATION_MIN_PREFIX", "3"))
 
 
 def fake_for(entity_type: str, value: str) -> str:
@@ -273,12 +280,31 @@ def _scan(text: str, *, hold_partials: bool) -> tuple[str, str]:
                                     _short(matched_orig))
             i += matched_len
             continue
+        # Truncation: a fake echoed as `<prefix>...` / `<prefix>…`.
+        trunc = _truncation_match(text_lower, text, i, fakes_lower)
+        if trunc is not None:
+            emit, consumed = trunc
+            out.append(emit)
+            i += consumed
+            continue
         # Partial-match probe: if text[i:] is a strict prefix of any fake
         # longer than (n - i), we don't know yet whether that fake is
         # actually arriving. Hold from here.
         if hold_partials and i < n:
             remaining = text_lower[i:]
             if any(len(f) > len(remaining) and f.startswith(remaining) for f in fakes_lower):
+                return "".join(out), text[i:]
+            # A truncation marker's ASCII dots can arrive one chunk at a time:
+            # `<fake-prefix>.` or `<fake-prefix>..` may still grow a third dot
+            # next chunk. Hold so we don't flush a forming `...` verbatim.
+            stripped = remaining.rstrip(".")
+            trailing_dots = len(remaining) - len(stripped)
+            if (
+                _TRUNCATION_MIN_PREFIX > 0
+                and 1 <= trailing_dots <= 2
+                and len(stripped) >= _TRUNCATION_MIN_PREFIX
+                and any(f.startswith(stripped) for f in fakes_lower)
+            ):
                 return "".join(out), text[i:]
         out.append(text[i])
         i += 1
@@ -287,6 +313,84 @@ def _scan(text: str, *, hold_partials: bool) -> tuple[str, str]:
 
 def _overlaps_any(m: Match, ranges: list[tuple[int, int]]) -> bool:
     return any(m.start < end and m.end > start for start, end in ranges)
+
+
+def _truncation_match(
+    text_lower: str,
+    text: str,
+    i: int,
+    fakes_lower: list[str],
+) -> tuple[str, int] | None:
+    """Detect a truncated fake (`<fake-prefix><marker>`) starting at `i`.
+
+    Returns `(emit, consumed)` — the text to output and how many characters of
+    `text` it covers — or None if there is no truncated fake here.
+
+    Strategy: find `Lmax`, the longest run at `i` that is a prefix of some
+    known fake. Scan candidate prefix lengths downward from `Lmax` to the
+    configured minimum, taking the largest length immediately followed by a
+    complete marker. (The downward scan matters because fakes can contain
+    single dots — e.g. an email fake — so the prefix run can absorb one dot
+    and overshoot the real truncation point by one.)
+
+    Ambiguity: if the chosen prefix maps to more than one distinct original
+    prefix, the prefix+marker is returned verbatim — we never guess which
+    secret was meant.
+    """
+    if _TRUNCATION_MIN_PREFIX <= 0 or not fakes_lower:
+        return None
+    rem = text_lower[i:]
+    # Longest run at i that is a prefix of some fake.
+    lmax = 0
+    for f in fakes_lower:
+        if f.startswith(rem):
+            lmax = max(lmax, len(rem))  # whole remainder is a prefix
+            continue
+        # common-prefix length between f and rem
+        cap = min(len(f), len(rem))
+        k = 0
+        while k < cap and f[k] == rem[k]:
+            k += 1
+        if k > lmax:
+            lmax = k
+    if lmax < _TRUNCATION_MIN_PREFIX:
+        return None
+    # Largest prefix length (>= min) that is immediately followed by a marker.
+    for length in range(lmax, _TRUNCATION_MIN_PREFIX - 1, -1):
+        mlen = _marker_len(text, i + length)
+        if mlen == 0:
+            continue
+        prefix_lower = text_lower[i : i + length]
+        marker = text[i + length : i + length + mlen]
+        # Collect every fake that has this exact prefix; map to original[:length].
+        origins = {
+            _reverse_lower[f][:length]
+            for f in fakes_lower
+            if f.startswith(prefix_lower)
+        }
+        consumed = length + mlen
+        if len(origins) == 1:
+            return next(iter(origins)) + marker, consumed
+        # Ambiguous -> emit the shown prefix + marker verbatim, but consume it
+        # so _scan advances past the whole run instead of re-probing a suffix.
+        return text[i : i + length] + marker, consumed
+    return None
+
+
+def _marker_len(text: str, pos: int) -> int:
+    """Length of a truncation marker starting at `pos`, or 0 if none.
+
+    A marker is the Unicode ellipsis `…` (one code point) or a run of 3 or
+    more ASCII dots. A run of 3+ dots is consumed in full so `....` and `…`
+    are both preserved verbatim on rewrite."""
+    if pos >= len(text):
+        return 0
+    if text[pos] == "…":  # …
+        return 1
+    n = 0
+    while pos + n < len(text) and text[pos + n] == ".":
+        n += 1
+    return n if n >= 3 else 0
 
 
 def _short(s: str, n: int = 40) -> str:

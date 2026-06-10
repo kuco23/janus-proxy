@@ -450,3 +450,197 @@ def test_flush_hold_emits_verbatim_on_orphan_tail():
     fake = fake_for("EMAIL_ADDRESS", "carol@example.com")
     half = len(fake) // 2
     assert flush_hold(fake[:half]) == fake[:half]
+
+
+# --- Truncation-aware unmask --------------------------------------------
+
+from claude_redact.masking import _marker_len  # noqa: E402
+
+
+@pytest.mark.parametrize("text,pos,expected", [
+    ("abc...", 3, 3),        # exactly three ASCII dots
+    ("abc....", 3, 4),       # longer dot run consumed whole
+    ("abc.....x", 3, 5),     # stops at non-dot
+    ("abc…", 3, 1),          # unicode ellipsis is one code point
+    ("abc..", 3, 0),         # only two dots -> not a marker
+    ("abc.", 3, 0),          # one dot -> not a marker
+    ("abcx", 3, 0),          # no marker
+    ("...", 0, 3),           # marker at start of string
+])
+def test_marker_len(text, pos, expected):
+    assert _marker_len(text, pos) == expected
+
+
+from claude_redact.masking import _truncation_match  # noqa: E402
+
+
+def _setup_fakes():
+    """Return the length-descending fakes list that _scan would build from _reverse_lower."""
+    fakes_lower = sorted(masking._reverse_lower.keys(), key=len, reverse=True)
+    return fakes_lower
+
+
+def test_truncation_match_basic_prefix():
+    masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
+    fake = fake_for("API_KEY", "sk-orig-secret-AAAAAAAAAAAAAAAAAAAA")
+    text = fake[:8] + "..."
+    res = _truncation_match(text.lower(), text, 0, _setup_fakes())
+    assert res is not None
+    emit, consumed = res
+    # emit is original[:8] + the marker, verbatim. Original head is "sk-orig-".
+    assert emit == "sk-orig-" + "..."
+    assert consumed == 8 + 3
+
+
+def test_truncation_match_below_min_prefix_returns_none():
+    masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
+    fake = fake_for("API_KEY", "sk-orig-secret-BBBBBBBBBBBBBBBBBBBB")
+    text = fake[:2] + "..."  # only 2 chars, default min is 3
+    assert _truncation_match(text.lower(), text, 0, _setup_fakes()) is None
+
+
+def test_truncation_match_unicode_marker():
+    masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
+    fake = fake_for("API_KEY", "sk-orig-secret-CCCCCCCCCCCCCCCCCCCC")
+    text = fake[:6] + "…"
+    res = _truncation_match(text.lower(), text, 0, _setup_fakes())
+    assert res is not None
+    emit, consumed = res
+    assert emit == "sk-ori" + "…"
+    assert consumed == 6 + 1
+
+
+def test_truncation_match_no_marker_returns_none():
+    masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
+    fake = fake_for("API_KEY", "sk-orig-secret-DDDDDDDDDDDDDDDDDDDD")
+    text = fake[:8] + " rest"  # prefix but no ellipsis
+    assert _truncation_match(text.lower(), text, 0, _setup_fakes()) is None
+
+
+def test_truncation_match_ambiguous_returns_verbatim():
+    """Two fakes share a >=min prefix mapping to different originals -> verbatim."""
+    masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
+    # Hand-build two fakes sharing a 5-char prefix whose originals DIFFER in
+    # their first 5 chars (so original[:5] is genuinely ambiguous).
+    masking._reverse_lower["zzzzzAAAA".lower()] = "alpha-secret"
+    masking._reverse_lower["zzzzzBBBB".lower()] = "bravo-secret"
+    text = "zzzzz..."
+    res = _truncation_match(text.lower(), text, 0, _setup_fakes())
+    assert res is not None
+    emit, consumed = res
+    assert emit == "zzzzz..."   # verbatim — never guess which original
+    assert consumed == 5 + 3
+
+
+def test_truncation_match_email_with_dot_boundary():
+    """An email fake contains a single dot. When the fake is truncated exactly
+    at that dot, the lmax run absorbs the marker's first dot and overshoots by
+    one; the downward scan must retreat to the real truncation point."""
+    masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
+    orig = "person@orig-domain.com"
+    fake = fake_for("EMAIL_ADDRESS", orig)
+    p = fake.index(".")              # truncate right at the fake's dot
+    assert p >= masking._TRUNCATION_MIN_PREFIX  # guard: prefix long enough to match
+    text = fake[:p] + "..."
+    res = _truncation_match(text.lower(), text, 0, _setup_fakes())
+    assert res is not None
+    emit, consumed = res
+    assert emit == orig[:p] + "..."
+    assert consumed == p + 3
+
+
+def test_unmask_rewrites_truncated_fake():
+    masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
+    fake = fake_for("API_KEY", "sk-orig-secret-EEEEEEEEEEEEEEEEEEEE")
+    out = unmask(f"your key {fake[:8]}... is set")
+    assert out == "your key sk-orig-... is set"
+
+
+def test_unmask_truncated_unicode_ellipsis():
+    masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
+    fake = fake_for("API_KEY", "sk-orig-secret-FFFFFFFFFFFFFFFFFFFF")
+    out = unmask(f"key {fake[:6]}… done")
+    assert out == "key sk-ori… done"
+
+
+def test_unmask_full_fake_then_ellipsis_restores_fully():
+    """A *complete* fake followed by '...' restores the whole original; the
+    ellipsis is unrelated prose and stays."""
+    masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
+    fake = fake_for("API_KEY", "sk-orig-secret-GGGGGGGGGGGGGGGGGGGG")
+    out = unmask(f"{fake}... and more")
+    assert out == "sk-orig-secret-GGGGGGGGGGGGGGGGGGGG... and more"
+
+
+def test_unmask_truncation_below_min_left_untouched():
+    masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
+    fake = fake_for("API_KEY", "sk-orig-secret-HHHHHHHHHHHHHHHHHHHH")
+    text = f"x {fake[:2]}... y"
+    assert unmask(text) == text  # 2-char prefix < min 3
+
+
+def test_unmask_truncation_disabled_when_min_zero(monkeypatch):
+    masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
+    monkeypatch.setattr(masking, "_TRUNCATION_MIN_PREFIX", 0)
+    fake = fake_for("API_KEY", "sk-orig-secret-IIIIIIIIIIIIIIIIIIII")
+    text = f"key {fake[:8]}... end"
+    assert unmask(text) == text  # feature off -> verbatim
+
+
+def test_unmask_truncated_prefix_case_insensitive():
+    masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
+    fake = fake_for("EMAIL_ADDRESS", "person@orig.com")
+    out = unmask(f"{fake[:6].upper()}...")
+    assert out == "person@orig.com"[:6] + "..."
+
+
+def test_streaming_truncation_dots_split_across_chunks():
+    """`1234` held as a fake-prefix; then '.', '.', '.' arrive one per chunk.
+    The marker completes and the buffer rewrites to <orig-prefix>..."""
+    masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
+    fake = fake_for("API_KEY", "sk-orig-secret-JJJJJJJJJJJJJJJJJJJJ")
+    pre = fake[:8]
+    chunks = [f"key {pre}", ".", ".", "."]
+    held = ""
+    flushed_all = ""
+    for c in chunks:
+        flushed, held = scan_with_hold(held + c)
+        flushed_all += flushed
+    flushed_all += flush_hold(held)
+    assert flushed_all == "key sk-orig-..."
+
+
+def test_streaming_partial_dots_then_full_fake_completes():
+    """A held fake-prefix that ultimately completes into the FULL fake (no
+    truncation) still restores fully — truncation logic must not pre-empt it."""
+    masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
+    fake = fake_for("API_KEY", "sk-orig-secret-KKKKKKKKKKKKKKKKKKKK")
+    half = len(fake) // 2
+    flushed1, held = scan_with_hold(f"v {fake[:half]}")
+    flushed2, held2 = scan_with_hold(held + fake[half:] + " end")
+    assert (flushed1 + flushed2) == "v sk-orig-secret-KKKKKKKKKKKKKKKKKKKK end"
+    assert held2 == ""
+
+
+def test_streaming_orphan_two_dots_flushed_verbatim():
+    """If only two dots ever arrive, flush_hold emits the tail verbatim."""
+    masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
+    fake = fake_for("API_KEY", "sk-orig-secret-LLLLLLLLLLLLLLLLLLLL")
+    pre = fake[:8]
+    flushed, held = scan_with_hold(f"key {pre}..")  # two dots, stream ends
+    out = flushed + flush_hold(held)
+    assert out == f"key {pre}.."
+
+
+def test_streaming_dots_not_held_when_disabled(monkeypatch):
+    """With the feature off (min=0), a forming-marker tail is NOT held — it
+    flushes verbatim immediately rather than buffering for a third dot."""
+    masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
+    fake = fake_for("API_KEY", "sk-orig-secret-NNNNNNNNNNNNNNNNNNNN")
+    monkeypatch.setattr(masking, "_TRUNCATION_MIN_PREFIX", 0)
+    pre = fake[:8]
+    # The full fake-prefix is still held by the existing strict-prefix probe,
+    # but the trailing dot must NOT trigger the (disabled) truncation hold.
+    flushed, held = scan_with_hold(f"key {pre}.")
+    assert held == ""  # nothing held back for a forming marker
+    assert flushed == f"key {pre}."

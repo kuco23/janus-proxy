@@ -592,3 +592,41 @@ def test_unmask_truncated_prefix_case_insensitive():
     fake = fake_for("EMAIL_ADDRESS", "person@orig.com")
     out = unmask(f"{fake[:6].upper()}...")
     assert out == "person@orig.com"[:6] + "..."
+
+
+def test_streaming_truncation_dots_split_across_chunks():
+    """`1234` held as a fake-prefix; then '.', '.', '.' arrive one per chunk.
+    The marker completes and the buffer rewrites to <orig-prefix>..."""
+    masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
+    fake = fake_for("API_KEY", "sk-orig-secret-JJJJJJJJJJJJJJJJJJJJ")
+    pre = fake[:8]
+    chunks = [f"key {pre}", ".", ".", "."]
+    held = ""
+    flushed_all = ""
+    for c in chunks:
+        flushed, held = scan_with_hold(held + c)
+        flushed_all += flushed
+    flushed_all += flush_hold(held)
+    assert flushed_all == "key sk-orig-..."
+
+
+def test_streaming_partial_dots_then_full_fake_completes():
+    """A held fake-prefix that ultimately completes into the FULL fake (no
+    truncation) still restores fully — truncation logic must not pre-empt it."""
+    masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
+    fake = fake_for("API_KEY", "sk-orig-secret-KKKKKKKKKKKKKKKKKKKK")
+    half = len(fake) // 2
+    flushed1, held = scan_with_hold(f"v {fake[:half]}")
+    flushed2, held2 = scan_with_hold(held + fake[half:] + " end")
+    assert (flushed1 + flushed2) == "v sk-orig-secret-KKKKKKKKKKKKKKKKKKKK end"
+    assert held2 == ""
+
+
+def test_streaming_orphan_two_dots_flushed_verbatim():
+    """If only two dots ever arrive, flush_hold emits the tail verbatim."""
+    masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
+    fake = fake_for("API_KEY", "sk-orig-secret-LLLLLLLLLLLLLLLLLLLL")
+    pre = fake[:8]
+    flushed, held = scan_with_hold(f"key {pre}..")  # two dots, stream ends
+    out = flushed + flush_hold(held)
+    assert out == f"key {pre}.."

@@ -294,6 +294,17 @@ def _scan(text: str, *, hold_partials: bool) -> tuple[str, str]:
             remaining = text_lower[i:]
             if any(len(f) > len(remaining) and f.startswith(remaining) for f in fakes_lower):
                 return "".join(out), text[i:]
+            # A truncation marker's ASCII dots can arrive one chunk at a time:
+            # `<fake-prefix>.` or `<fake-prefix>..` may still grow a third dot
+            # next chunk. Hold so we don't flush a forming `...` verbatim.
+            stripped = remaining.rstrip(".")
+            trailing_dots = len(remaining) - len(stripped)
+            if (
+                1 <= trailing_dots <= 2
+                and len(stripped) >= _TRUNCATION_MIN_PREFIX
+                and any(f.startswith(stripped) for f in fakes_lower)
+            ):
+                return "".join(out), text[i:]
         out.append(text[i])
         i += 1
     return "".join(out), ""

@@ -644,3 +644,77 @@ def test_streaming_dots_not_held_when_disabled(monkeypatch):
     flushed, held = scan_with_hold(f"key {pre}.")
     assert held == ""  # nothing held back for a forming marker
     assert flushed == f"key {pre}."
+
+
+# --- Middle-truncation unmask -------------------------------------------
+
+from claude_redact.masking import _middle_truncation_match  # noqa: E402
+
+
+def _fakes_lower():
+    return sorted(masking._reverse_lower.keys(), key=len, reverse=True)
+
+
+def test_middle_match_unique_fake():
+    """A...B where one fake matches both ends -> orig prefix + marker + orig suffix."""
+    masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
+    masking._reverse_lower["abcpppzzz"] = "ORIGINAL_ONE"
+    text = "abc...zzz"
+    res = _middle_truncation_match(text.lower(), text, 0, _fakes_lower())
+    assert res is not None
+    emit, consumed = res
+    assert emit == "ORI" + "..." + "ONE"   # orig[:3] + marker + orig[-3:]
+    assert consumed == 3 + 3 + 3
+
+
+def test_middle_match_unicode_marker():
+    masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
+    masking._reverse_lower["abcpppzzz"] = "ORIGINAL_ONE"
+    text = "abc…zzz"
+    res = _middle_truncation_match(text.lower(), text, 0, _fakes_lower())
+    assert res is not None
+    emit, consumed = res
+    assert emit == "ORI" + "…" + "ONE"
+    assert consumed == 3 + 1 + 3
+
+
+def test_middle_match_suffix_below_min_returns_none():
+    masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
+    masking._reverse_lower["abcpppzz"] = "ORIGINAL_ONE"  # tail "zz" only 2 chars
+    text = "abc...zz"
+    assert _middle_truncation_match(text.lower(), text, 0, _fakes_lower()) is None
+
+
+def test_middle_match_ambiguous_returns_none():
+    """Two fakes share the prefix AND end with the same suffix -> not unique."""
+    masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
+    masking._reverse_lower["abcpppzzz"] = "ALPHA1secret"
+    masking._reverse_lower["abcqqqzzz"] = "BRAVO2secret"
+    text = "abc...zzz"
+    assert _middle_truncation_match(text.lower(), text, 0, _fakes_lower()) is None
+
+
+def test_middle_match_suffix_followed_by_prose_stops_at_boundary():
+    masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
+    masking._reverse_lower["abcpppzzz"] = "ORIGINAL_ONE"
+    text = "abc...zzz and more"
+    res = _middle_truncation_match(text.lower(), text, 0, _fakes_lower())
+    assert res is not None
+    emit, consumed = res
+    assert emit == "ORI...ONE"
+    assert consumed == 3 + 3 + 3        # only the fake tail consumed, not " and more"
+
+
+def test_middle_match_no_marker_returns_none():
+    masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
+    masking._reverse_lower["abcpppzzz"] = "ORIGINAL_ONE"
+    text = "abcpppzzz tail"   # full fake, no ellipsis
+    assert _middle_truncation_match(text.lower(), text, 0, _fakes_lower()) is None
+
+
+def test_middle_match_disabled_when_min_zero(monkeypatch):
+    masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
+    monkeypatch.setattr(masking, "_TRUNCATION_MIN_PREFIX", 0)
+    masking._reverse_lower["abcpppzzz"] = "ORIGINAL_ONE"
+    text = "abc...zzz"
+    assert _middle_truncation_match(text.lower(), text, 0, _fakes_lower()) is None

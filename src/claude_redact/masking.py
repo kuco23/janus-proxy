@@ -315,6 +315,77 @@ def _overlaps_any(m: Match, ranges: list[tuple[int, int]]) -> bool:
     return any(m.start < end and m.end > start for start, end in ranges)
 
 
+def _middle_truncation_match(
+    text_lower: str,
+    text: str,
+    i: int,
+    fakes_lower: list[str],
+) -> tuple[str, int] | None:
+    """Detect a *middle*-truncated fake (`<fake-prefix><marker><fake-suffix>`)
+    starting at `i`, e.g. `cqt_fW6P...qmP3g`.
+
+    Returns `(emit, consumed)` — `orig-prefix + marker + orig-suffix` and the
+    number of `text` chars covered — or None if there is no uniquely-identified
+    middle-truncated fake here.
+
+    The shown suffix is what disambiguates: a prefix alone usually matches many
+    fakes, but prefix + suffix almost always pin exactly one. This fires ONLY
+    when a single fake is consistent with both ends; otherwise it returns None
+    and the caller falls back to the trailing matcher (today's behavior). It is
+    therefore purely additive — it never makes any input worse.
+
+    `_TRUNCATION_MIN_PREFIX` is the minimum length for BOTH the shown prefix and
+    the shown suffix. 0 disables.
+    """
+    if _TRUNCATION_MIN_PREFIX <= 0 or not fakes_lower:
+        return None
+    rem = text_lower[i:]
+    # Longest run at i that is a prefix of some fake (same as the trailing matcher).
+    lmax = 0
+    for f in fakes_lower:
+        if f.startswith(rem):
+            lmax = max(lmax, len(rem))
+            continue
+        cap = min(len(f), len(rem))
+        k = 0
+        while k < cap and f[k] == rem[k]:
+            k += 1
+        if k > lmax:
+            lmax = k
+    if lmax < _TRUNCATION_MIN_PREFIX:
+        return None
+    # Anchor on the largest prefix length (>= min) immediately followed by a
+    # marker, then look at the text right after the marker for a fake suffix.
+    for length in range(lmax, _TRUNCATION_MIN_PREFIX - 1, -1):
+        mlen = _marker_len(text, i + length)
+        if mlen == 0:
+            continue
+        prefix_lower = text_lower[i : i + length]
+        post = text_lower[i + length + mlen :]
+        if not post:
+            return None  # nothing after the marker -> pure trailing truncation
+        survivors: list[tuple[str, int]] = []
+        for f in fakes_lower:
+            if not f.startswith(prefix_lower):
+                continue
+            # Longest suffix length j (>= min, not overlapping the prefix) such
+            # that `post` begins with f's last j characters.
+            j_cap = min(len(post), len(f) - length)
+            for j in range(j_cap, _TRUNCATION_MIN_PREFIX - 1, -1):
+                if post[:j] == f[len(f) - j :]:
+                    survivors.append((f, j))
+                    break
+        if len(survivors) == 1:
+            f, j = survivors[0]
+            orig = _reverse_lower[f]
+            marker = text[i + length : i + length + mlen]
+            return orig[:length] + marker + orig[-j:], length + mlen + j
+        # Anchor found but not a unique middle match -> let the trailing matcher
+        # (and normal flow) handle this position.
+        return None
+    return None
+
+
 def _truncation_match(
     text_lower: str,
     text: str,

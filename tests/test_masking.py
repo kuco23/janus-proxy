@@ -718,3 +718,16 @@ def test_middle_match_disabled_when_min_zero(monkeypatch):
     masking._reverse_lower["abcpppzzz"] = "ORIGINAL_ONE"
     text = "abc...zzz"
     assert _middle_truncation_match(text.lower(), text, 0, _fakes_lower()) is None
+
+
+def test_middle_match_at_nonzero_offset():
+    """The helper is called mid-scan, so all slicing must honor `i`."""
+    masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
+    masking._reverse_lower["abcpppzzz"] = "ORIGINAL_ONE"
+    text = "noise abc...zzz"
+    i = text.index("abc")            # 6
+    res = _middle_truncation_match(text.lower(), text, i, _fakes_lower())
+    assert res is not None
+    emit, consumed = res
+    assert emit == "ORI...ONE"
+    assert consumed == 3 + 3 + 3

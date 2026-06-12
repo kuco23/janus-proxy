@@ -380,8 +380,10 @@ def _middle_truncation_match(
             orig = _reverse_lower[f]
             marker = text[i + length : i + length + mlen]
             return orig[:length] + marker + orig[-j:], length + mlen + j
-        # Anchor found but not a unique middle match -> let the trailing matcher
-        # (and normal flow) handle this position.
+        # Only the largest-length anchor is tried: a shorter prefix could in
+        # theory yield a unique suffix, but we don't speculate. When the anchor
+        # isn't a unique middle match, defer to the trailing matcher / normal
+        # flow rather than guess.
         return None
     return None
 

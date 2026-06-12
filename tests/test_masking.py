@@ -740,6 +740,7 @@ def test_unmask_rewrites_middle_truncated_fake():
     masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
     orig = "sk-orig-secret-MIDDLEZZZZ"
     fake = fake_for("API_KEY", orig)
+    assert len(fake) > 13           # prefix[:8] + suffix[-5:] must not be the whole fake
     echoed = f"your key {fake[:8]}...{fake[-5:]} is set"
     assert unmask(echoed) == f"your key {orig[:8]}...{orig[-5:]} is set"
 
@@ -750,6 +751,7 @@ def test_unmask_middle_preferred_over_trailing():
     masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
     orig = "sk-orig-secret-PREFERAAAA"
     fake = fake_for("API_KEY", orig)
+    assert len(fake) > 13
     out = unmask(f"{fake[:8]}...{fake[-5:]}")
     assert out == f"{orig[:8]}...{orig[-5:]}"
     assert fake[-5:] not in out          # the fake suffix must NOT leak
@@ -759,14 +761,16 @@ def test_unmask_middle_unicode_marker_round_trip():
     masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
     orig = "sk-orig-secret-UNICODEBBB"
     fake = fake_for("API_KEY", orig)
+    assert len(fake) > 12
     out = unmask(f"key {fake[:8]}…{fake[-4:]} end")
     assert out == f"key {orig[:8]}…{orig[-4:]} end"
 
 
 def test_unmask_ambiguous_middle_falls_back_to_trailing():
-    """No unique fake for both ends -> behaves like today's trailing matcher:
-    the prefix is rewritten, the suffix is left as-is. (Regression guard: the
-    new middle step must not crash or change trailing behavior here.)"""
+    """No unique fake for both ends -> behaves like today's trailing matcher.
+    Here the prefix is itself ambiguous (two originals), so trailing emits it
+    verbatim and the suffix passes through: the text is unchanged. (Regression
+    guard: the new middle step must not crash or alter trailing behavior.)"""
     masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
     masking._reverse_lower["abcpppzzz"] = "ALPHA1secret"
     masking._reverse_lower["abcqqqzzz"] = "BRAVO2secret"
@@ -792,5 +796,6 @@ def test_unmask_middle_round_trip_through_mask():
     masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
     orig = "cqt_" + "A" * 26   # GoldRush-shaped, 30 chars, synthetic body
     fake = fake_for("API_KEY", orig)
+    assert len(fake) > 16           # prefix[:10] + suffix[-6:] must not be the whole fake
     echoed = f"token {fake[:10]}...{fake[-6:]}"
     assert unmask(echoed) == f"token {orig[:10]}...{orig[-6:]}"

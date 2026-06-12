@@ -280,6 +280,14 @@ def _scan(text: str, *, hold_partials: bool) -> tuple[str, str]:
                                     _short(matched_orig))
             i += matched_len
             continue
+        # Middle truncation: `<prefix>...<suffix>` of a single fake (the suffix
+        # disambiguates). Tried before trailing so A...B wins over A... .
+        mid = _middle_truncation_match(text_lower, text, i, fakes_lower)
+        if mid is not None:
+            emit, consumed = mid
+            out.append(emit)
+            i += consumed
+            continue
         # Truncation: a fake echoed as `<prefix>...` / `<prefix>…`.
         trunc = _truncation_match(text_lower, text, i, fakes_lower)
         if trunc is not None:

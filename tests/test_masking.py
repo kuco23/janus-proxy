@@ -731,3 +731,66 @@ def test_middle_match_at_nonzero_offset():
     emit, consumed = res
     assert emit == "ORI...ONE"
     assert consumed == 3 + 3 + 3
+
+
+# --- End-to-end middle-truncation unmask (wired into _scan) ---------------
+
+def test_unmask_rewrites_middle_truncated_fake():
+    """End-to-end: a middle-truncated fake round-trips to orig prefix + suffix."""
+    masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
+    orig = "sk-orig-secret-MIDDLEZZZZ"
+    fake = fake_for("API_KEY", orig)
+    echoed = f"your key {fake[:8]}...{fake[-5:]} is set"
+    assert unmask(echoed) == f"your key {orig[:8]}...{orig[-5:]} is set"
+
+
+def test_unmask_middle_preferred_over_trailing():
+    """When a unique fake matches both ends, the suffix is restored too — not
+    left as the fake's tail (the bug this feature fixes)."""
+    masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
+    orig = "sk-orig-secret-PREFERAAAA"
+    fake = fake_for("API_KEY", orig)
+    out = unmask(f"{fake[:8]}...{fake[-5:]}")
+    assert out == f"{orig[:8]}...{orig[-5:]}"
+    assert fake[-5:] not in out          # the fake suffix must NOT leak
+
+
+def test_unmask_middle_unicode_marker_round_trip():
+    masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
+    orig = "sk-orig-secret-UNICODEBBB"
+    fake = fake_for("API_KEY", orig)
+    out = unmask(f"key {fake[:8]}…{fake[-4:]} end")
+    assert out == f"key {orig[:8]}…{orig[-4:]} end"
+
+
+def test_unmask_ambiguous_middle_falls_back_to_trailing():
+    """No unique fake for both ends -> behaves like today's trailing matcher:
+    the prefix is rewritten, the suffix is left as-is. (Regression guard: the
+    new middle step must not crash or change trailing behavior here.)"""
+    masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
+    masking._reverse_lower["abcpppzzz"] = "ALPHA1secret"
+    masking._reverse_lower["abcqqqzzz"] = "BRAVO2secret"
+    # "abc" maps to two different original prefixes -> trailing emits prefix
+    # verbatim; "zzz" passes through. Net: text unchanged.
+    text = "abc...zzz"
+    assert unmask(text) == "abc...zzz"
+
+
+def test_unmask_full_fake_still_wins_over_middle():
+    """A complete fake present in the text is restored fully even if a '...x'
+    follows (full-fake match runs before the middle matcher)."""
+    masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
+    orig = "sk-orig-secret-FULLWINSCC"
+    fake = fake_for("API_KEY", orig)
+    out = unmask(f"{fake}...xyz")
+    assert out == f"{orig}...xyz"
+
+
+def test_unmask_middle_round_trip_through_mask():
+    """Mask a GoldRush-shaped value, then simulate the model returning it
+    middle-truncated. Synthetic 'A'*26 body (real keys stay out of fixtures)."""
+    masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
+    orig = "cqt_" + "A" * 26   # GoldRush-shaped, 30 chars, synthetic body
+    fake = fake_for("API_KEY", orig)
+    echoed = f"token {fake[:10]}...{fake[-6:]}"
+    assert unmask(echoed) == f"token {orig[:10]}...{orig[-6:]}"

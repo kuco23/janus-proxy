@@ -799,3 +799,30 @@ def test_unmask_middle_round_trip_through_mask():
     assert len(fake) > 16           # prefix[:10] + suffix[-6:] must not be the whole fake
     echoed = f"token {fake[:10]}...{fake[-6:]}"
     assert unmask(echoed) == f"token {orig[:10]}...{orig[-6:]}"
+
+
+def test_unmask_middle_suffix_disambiguates_shared_prefix():
+    """The core value claim: when many fakes share the shown prefix, the shown
+    suffix pins exactly one — and that one is restored at both ends."""
+    masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
+    # All three share the "sk-ant-" provider prefix in their fakes, so the shown
+    # prefix alone is ambiguous; only the suffix distinguishes the target.
+    target = "sk-ant-secret-TARGETZZZZ"
+    fake = fake_for("API_KEY", target)
+    fake_for("API_KEY", "sk-ant-secret-OTHERAAAAA")
+    fake_for("API_KEY", "sk-ant-secret-OTHERBBBBB")
+    assert len(fake) > 13
+    out = unmask(f"the {fake[:8]}...{fake[-5:]} one")
+    assert out == f"the {target[:8]}...{target[-5:]} one"
+
+
+def test_unmask_two_middle_truncations_in_one_string():
+    """Two independent A...B echoes in one string are both restored."""
+    masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
+    o1 = "sk-orig-secret-FIRSTAAAAAA"
+    o2 = "sk-orig-secret-SECONDBBBBB"
+    f1 = fake_for("API_KEY", o1)
+    f2 = fake_for("API_KEY", o2)
+    assert len(f1) > 13 and len(f2) > 13
+    out = unmask(f"a {f1[:8]}...{f1[-5:]} b {f2[:8]}...{f2[-5:]} c")
+    assert out == f"a {o1[:8]}...{o1[-5:]} b {o2[:8]}...{o2[-5:]} c"

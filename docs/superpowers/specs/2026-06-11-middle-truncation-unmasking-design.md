@@ -34,16 +34,22 @@ your key cqt_fW6P...qmP3g is set  ->  your key cqt_rQfV...vYTcT is set
 
 ## Scope
 
-- **Batch unmask only.** Applies to `unmask()` — the non-streaming response path
-  (`tool_use` input JSON via `content.unmask_response`, and `stream:false`
-  Messages responses). Streaming is **out of scope** and keeps today's
-  trailing-only behavior: a streamed `A...B` still produces the Frankenstein
-  above (no worse than now). This is because the streaming path commits the
-  `A...` rewrite and flushes it before the suffix arrives; fixing it would
-  require deferring that decision and adding a suffix-accumulation hold mode.
-  Documented as a known limitation.
+- **Batch unmask only (targeted).** Applies to `unmask()` — the non-streaming
+  response path (`tool_use` input JSON via `content.unmask_response`, and
+  `stream:false` Messages responses). Streaming is **not targeted**: the typical
+  streamed `A...B` still produces the Frankenstein above, because the streaming
+  path commits the `A...` rewrite and flushes it before the suffix arrives;
+  fully fixing that would require deferring the decision and adding a
+  suffix-accumulation hold mode (out of scope here).
+- The middle matcher is inserted into the shared `_scan` *before* the
+  partial-hold probe, so it **never** holds and **never** regresses streaming.
+  Where a complete `A...B` happens to land within a single streaming buffer (the
+  fake's true tail fully present), it is restored at both ends — strictly an
+  improvement. Where the suffix is split across chunks or incomplete, the
+  matcher returns `None` and behavior is identical to today. So streaming is
+  *never made worse*, and is incidentally improved in the buffered-whole case.
 - `flush_hold` → `unmask`, so an `A...B` fully contained in a stream's final
-  flushed tail happens to get fixed for free, but this is incidental and not
+  flushed tail also gets fixed; this is incidental and not
   relied upon or advertised.
 
 ## Key design principle: purely additive

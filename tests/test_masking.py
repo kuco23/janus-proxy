@@ -644,3 +644,185 @@ def test_streaming_dots_not_held_when_disabled(monkeypatch):
     flushed, held = scan_with_hold(f"key {pre}.")
     assert held == ""  # nothing held back for a forming marker
     assert flushed == f"key {pre}."
+
+
+# --- Middle-truncation unmask -------------------------------------------
+
+from claude_redact.masking import _middle_truncation_match  # noqa: E402
+
+
+def _fakes_lower():
+    return sorted(masking._reverse_lower.keys(), key=len, reverse=True)
+
+
+def test_middle_match_unique_fake():
+    """A...B where one fake matches both ends -> orig prefix + marker + orig suffix."""
+    masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
+    masking._reverse_lower["abcpppzzz"] = "ORIGINAL_ONE"
+    text = "abc...zzz"
+    res = _middle_truncation_match(text.lower(), text, 0, _fakes_lower())
+    assert res is not None
+    emit, consumed = res
+    assert emit == "ORI" + "..." + "ONE"   # orig[:3] + marker + orig[-3:]
+    assert consumed == 3 + 3 + 3
+
+
+def test_middle_match_unicode_marker():
+    masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
+    masking._reverse_lower["abcpppzzz"] = "ORIGINAL_ONE"
+    text = "abc…zzz"
+    res = _middle_truncation_match(text.lower(), text, 0, _fakes_lower())
+    assert res is not None
+    emit, consumed = res
+    assert emit == "ORI" + "…" + "ONE"
+    assert consumed == 3 + 1 + 3
+
+
+def test_middle_match_suffix_below_min_returns_none():
+    masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
+    masking._reverse_lower["abcpppzz"] = "ORIGINAL_ONE"  # tail "zz" only 2 chars
+    text = "abc...zz"
+    assert _middle_truncation_match(text.lower(), text, 0, _fakes_lower()) is None
+
+
+def test_middle_match_ambiguous_returns_none():
+    """Two fakes share the prefix AND end with the same suffix -> not unique."""
+    masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
+    masking._reverse_lower["abcpppzzz"] = "ALPHA1secret"
+    masking._reverse_lower["abcqqqzzz"] = "BRAVO2secret"
+    text = "abc...zzz"
+    assert _middle_truncation_match(text.lower(), text, 0, _fakes_lower()) is None
+
+
+def test_middle_match_suffix_followed_by_prose_stops_at_boundary():
+    masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
+    masking._reverse_lower["abcpppzzz"] = "ORIGINAL_ONE"
+    text = "abc...zzz and more"
+    res = _middle_truncation_match(text.lower(), text, 0, _fakes_lower())
+    assert res is not None
+    emit, consumed = res
+    assert emit == "ORI...ONE"
+    assert consumed == 3 + 3 + 3        # only the fake tail consumed, not " and more"
+
+
+def test_middle_match_no_marker_returns_none():
+    masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
+    masking._reverse_lower["abcpppzzz"] = "ORIGINAL_ONE"
+    text = "abcpppzzz tail"   # full fake, no ellipsis
+    assert _middle_truncation_match(text.lower(), text, 0, _fakes_lower()) is None
+
+
+def test_middle_match_disabled_when_min_zero(monkeypatch):
+    masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
+    monkeypatch.setattr(masking, "_TRUNCATION_MIN_PREFIX", 0)
+    masking._reverse_lower["abcpppzzz"] = "ORIGINAL_ONE"
+    text = "abc...zzz"
+    assert _middle_truncation_match(text.lower(), text, 0, _fakes_lower()) is None
+
+
+def test_middle_match_at_nonzero_offset():
+    """The helper is called mid-scan, so all slicing must honor `i`."""
+    masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
+    masking._reverse_lower["abcpppzzz"] = "ORIGINAL_ONE"
+    text = "noise abc...zzz"
+    i = text.index("abc")            # 6
+    res = _middle_truncation_match(text.lower(), text, i, _fakes_lower())
+    assert res is not None
+    emit, consumed = res
+    assert emit == "ORI...ONE"
+    assert consumed == 3 + 3 + 3
+
+
+# --- End-to-end middle-truncation unmask (wired into _scan) ---------------
+
+def test_unmask_rewrites_middle_truncated_fake():
+    """End-to-end: a middle-truncated fake round-trips to orig prefix + suffix."""
+    masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
+    orig = "sk-orig-secret-MIDDLEZZZZ"
+    fake = fake_for("API_KEY", orig)
+    assert len(fake) > 13           # prefix[:8] + suffix[-5:] must not be the whole fake
+    echoed = f"your key {fake[:8]}...{fake[-5:]} is set"
+    assert unmask(echoed) == f"your key {orig[:8]}...{orig[-5:]} is set"
+
+
+def test_unmask_middle_preferred_over_trailing():
+    """When a unique fake matches both ends, the suffix is restored too — not
+    left as the fake's tail (the bug this feature fixes)."""
+    masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
+    orig = "sk-orig-secret-PREFERAAAA"
+    fake = fake_for("API_KEY", orig)
+    assert len(fake) > 13
+    out = unmask(f"{fake[:8]}...{fake[-5:]}")
+    assert out == f"{orig[:8]}...{orig[-5:]}"
+    assert fake[-5:] not in out          # the fake suffix must NOT leak
+
+
+def test_unmask_middle_unicode_marker_round_trip():
+    masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
+    orig = "sk-orig-secret-UNICODEBBB"
+    fake = fake_for("API_KEY", orig)
+    assert len(fake) > 12
+    out = unmask(f"key {fake[:8]}…{fake[-4:]} end")
+    assert out == f"key {orig[:8]}…{orig[-4:]} end"
+
+
+def test_unmask_ambiguous_middle_falls_back_to_trailing():
+    """No unique fake for both ends -> behaves like today's trailing matcher.
+    Here the prefix is itself ambiguous (two originals), so trailing emits it
+    verbatim and the suffix passes through: the text is unchanged. (Regression
+    guard: the new middle step must not crash or alter trailing behavior.)"""
+    masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
+    masking._reverse_lower["abcpppzzz"] = "ALPHA1secret"
+    masking._reverse_lower["abcqqqzzz"] = "BRAVO2secret"
+    # "abc" maps to two different original prefixes -> trailing emits prefix
+    # verbatim; "zzz" passes through. Net: text unchanged.
+    text = "abc...zzz"
+    assert unmask(text) == "abc...zzz"
+
+
+def test_unmask_full_fake_still_wins_over_middle():
+    """A complete fake present in the text is restored fully even if a '...x'
+    follows (full-fake match runs before the middle matcher)."""
+    masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
+    orig = "sk-orig-secret-FULLWINSCC"
+    fake = fake_for("API_KEY", orig)
+    out = unmask(f"{fake}...xyz")
+    assert out == f"{orig}...xyz"
+
+
+def test_unmask_middle_round_trip_through_mask():
+    """Mask a GoldRush-shaped value, then simulate the model returning it
+    middle-truncated. Synthetic 'A'*26 body (real keys stay out of fixtures)."""
+    masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
+    orig = "cqt_" + "A" * 26   # GoldRush-shaped, 30 chars, synthetic body
+    fake = fake_for("API_KEY", orig)
+    assert len(fake) > 16           # prefix[:10] + suffix[-6:] must not be the whole fake
+    echoed = f"token {fake[:10]}...{fake[-6:]}"
+    assert unmask(echoed) == f"token {orig[:10]}...{orig[-6:]}"
+
+
+def test_unmask_middle_suffix_disambiguates_shared_prefix():
+    """The core value claim: when many fakes share the shown prefix, the shown
+    suffix pins exactly one — and that one is restored at both ends."""
+    masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
+    # All three share the "sk-ant-" provider prefix in their fakes, so the shown
+    # prefix alone is ambiguous; only the suffix distinguishes the target.
+    target = "sk-ant-secret-TARGETZZZZ"
+    fake = fake_for("API_KEY", target)
+    fake_for("API_KEY", "sk-ant-secret-OTHERAAAAA")
+    fake_for("API_KEY", "sk-ant-secret-OTHERBBBBB")
+    assert len(fake) > 13
+    out = unmask(f"the {fake[:8]}...{fake[-5:]} one")
+    assert out == f"the {target[:8]}...{target[-5:]} one"
+
+
+def test_unmask_two_middle_truncations_in_one_string():
+    """Two independent A...B echoes in one string are both restored."""
+    masking._forward.clear(); masking._reverse.clear(); masking._reverse_lower.clear()
+    o1 = "sk-orig-secret-FIRSTAAAAAA"
+    o2 = "sk-orig-secret-SECONDBBBBB"
+    f1 = fake_for("API_KEY", o1)
+    f2 = fake_for("API_KEY", o2)
+    assert len(f1) > 13 and len(f2) > 13
+    out = unmask(f"a {f1[:8]}...{f1[-5:]} b {f2[:8]}...{f2[-5:]} c")
+    assert out == f"a {o1[:8]}...{o1[-5:]} b {o2[:8]}...{o2[-5:]} c"
